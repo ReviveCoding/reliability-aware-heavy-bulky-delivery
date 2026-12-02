@@ -75,7 +75,7 @@ def _compatible_crews(route: pd.Series, crews: pd.DataFrame) -> list[str]:
     return sorted(compatible["crew_id"].tolist())
 
 
-def _route_cost(route: pd.Series, cfg: dict) -> float:
+def _route_cost(route: pd.Series | dict, cfg: dict) -> float:
     overtime = max(
         0.0,
         float(route["p90_route_minutes"]) - float(cfg["simulation"]["overtime_threshold_minutes"]),
@@ -107,6 +107,7 @@ def greedy_plan(
     started = time.perf_counter()
 
     for station, station_orders in orders.groupby("station_id", sort=True):
+        expected = set(station_orders["order_id"])
         options: list[tuple[float, list[dict]]] = []
         station_routes = routes[routes["station_id"].eq(station)]
         for _, bundle in station_routes.groupby("strategy", sort=True):
@@ -150,11 +151,8 @@ def greedy_plan(
                 local_vehicles.remove(candidate_vehicles[0])
                 local_crews.remove(candidate_crews[0])
             covered = {order_id for record in assigned for order_id in members[record["route_id"]]}
-            expected = set(station_orders["order_id"])
             if feasible and covered == expected:
-                options.append(
-                    (sum(_route_cost(pd.Series(record), cfg) for record in assigned), assigned)
-                )
+                options.append((sum(_route_cost(record, cfg) for record in assigned), assigned))
 
         if options:
             _, best = min(options, key=lambda item: (item[0], [row["route_id"] for row in item[1]]))
@@ -163,14 +161,14 @@ def greedy_plan(
             used_crews.update(row["crew_id"] for row in best)
             continue
 
-        uncovered = set(station_orders["order_id"])
+        uncovered = expected
         ranked = station_routes.sort_values(
             ["operational_utility", "historical_plausibility", "route_id"],
             ascending=[False, False, True],
         )
         for _, route in ranked.iterrows():
-            route_orders = members[route["route_id"]]
-            if not set(route_orders).issubset(uncovered):
+            route_orders = set(members[route["route_id"]])
+            if not route_orders.issubset(uncovered):
                 continue
             candidate_vehicles = [
                 vehicle
@@ -188,7 +186,7 @@ def greedy_plan(
             selected.append(record)
             used_vehicles.add(candidate_vehicles[0])
             used_crews.add(candidate_crews[0])
-            uncovered -= set(route_orders)
+            uncovered -= route_orders
         unserved.extend(sorted(uncovered))
 
     selected_frame = pd.DataFrame(selected)
