@@ -111,6 +111,20 @@ def test_common_scenario_replay_and_cost_reconciliation(
     assert comparison["bootstrap_ci95_low"] <= comparison["bootstrap_ci95_high"]
 
 
+@pytest.mark.parametrize("block_size", [1, 3])
+def test_replication_chunks_match_whole_bank(
+    route_bundle, capacity_bundle, data_bundle, service_bundle, smoke_config, block_size
+):
+    plan, _, members, _ = _plans(route_bundle, capacity_bundle, smoke_config)
+    _, orders, _, _ = service_bundle
+    bank = generate_scenario_bank(orders, data_bundle.vehicles, data_bundle.crews, smoke_config)
+    whole = simulate_plan(plan, members, orders, smoke_config, bank, replication_block_size=10**6)
+    chunked = simulate_plan(
+        plan, members, orders, smoke_config, bank, replication_block_size=block_size
+    )
+    pd.testing.assert_frame_equal(whole, chunked, check_exact=True)
+
+
 def test_paired_comparison_requires_matching_replications():
     candidate = pd.DataFrame({"replication": [0, 1], "total_cost": [1.0, 2.0]})
     baseline = pd.DataFrame({"replication": [0, 2], "total_cost": [1.0, 2.0]})

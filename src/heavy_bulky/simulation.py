@@ -108,6 +108,46 @@ def validate_scenario_bank(bank: ScenarioBank, cfg: dict) -> dict[str, bool]:
     }
 
 
+def _route_order_totals(
+    events: pd.DataFrame, membership: pd.DataFrame, order_base: pd.DataFrame
+) -> pd.DataFrame:
+    order_replay = events.merge(
+        membership, on="order_id", how="inner", validate="many_to_one"
+    ).merge(order_base, on="order_id", how="left", validate="many_to_one")
+    order_replay["service_component"] = (
+        order_replay["actual_duration"] * order_replay["duration_multiplier"]
+    )
+    order_replay["failed_component"] = (
+        order_replay["failure_uniform"] < order_replay["failure_probability_true"]
+    ).astype(int)
+    return order_replay.groupby(["replication", "route_id"], as_index=False).agg(
+        service_minutes=("service_component", "sum"),
+        failed_attempts=("failed_component", "sum"),
+    )
+
+
+def _replay_order_blocks(
+    events: pd.DataFrame, membership: pd.DataFrame, order_base: pd.DataFrame, block_size: int
+) -> pd.DataFrame:
+    replications = events["replication"]
+    # Generated banks are already ordered. Keep custom, unordered banks in their original order.
+    if replications.empty or not replications.is_monotonic_increasing:
+        return _route_order_totals(events, membership, order_base)
+    unique_ids = replications.drop_duplicates().to_numpy()
+    if len(unique_ids) <= block_size:
+        return _route_order_totals(events, membership, order_base)
+    boundaries = replications.searchsorted(unique_ids[block_size::block_size])
+    starts = [0, *boundaries]
+    ends = [*boundaries, len(events)]
+    return pd.concat(
+        [
+            _route_order_totals(events.iloc[start:end], membership, order_base)
+            for start, end in zip(starts, ends, strict=True)
+        ],
+        ignore_index=True,
+    )
+
+
 def simulate_plan(
     plan: PlanResult,
     route_members: dict[str, list[str]],
@@ -117,12 +157,15 @@ def simulate_plan(
     *,
     vehicles: pd.DataFrame | None = None,
     crews: pd.DataFrame | None = None,
+    replication_block_size: int = 64,
 ) -> pd.DataFrame:
     """Replay a plan over common random scenarios using vectorized joins.
 
     The event bank is policy independent. Route/order assignments are joined to the same order,
     station, vehicle, and crew draws so paired policy comparisons remain valid.
     """
+    if replication_block_size < 1:
+        raise ValueError("replication_block_size must be positive")
     if scenario_bank is None:
         if vehicles is None or crews is None:
             selected = plan.selected_routes
@@ -154,22 +197,11 @@ def simulate_plan(
         ]
         membership = pd.DataFrame(membership_rows)
         order_base = orders[["order_id", "actual_duration", "failure_probability_true"]].copy()
-        order_replay = scenario_bank.order_events.merge(
-            membership, on="order_id", how="inner", validate="many_to_one"
-        ).merge(order_base, on="order_id", how="left", validate="many_to_one")
-        order_replay["service_component"] = (
-            order_replay["actual_duration"] * order_replay["duration_multiplier"]
+        route_totals = _replay_order_blocks(
+            scenario_bank.order_events, membership, order_base, replication_block_size
         )
-        order_replay["failed_component"] = (
-            order_replay["failure_uniform"] < order_replay["failure_probability_true"]
-        ).astype(int)
         route_replay = (
-            order_replay.groupby(["replication", "route_id"], as_index=False)
-            .agg(
-                service_minutes=("service_component", "sum"),
-                failed_attempts=("failed_component", "sum"),
-            )
-            .merge(
+            route_totals.merge(
                 selected[["route_id", "station_id", "vehicle_id", "crew_id", "travel_minutes"]],
                 on="route_id",
                 how="left",
