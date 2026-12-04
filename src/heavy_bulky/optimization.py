@@ -106,27 +106,26 @@ def greedy_plan(
     used_crews: set[str] = set()
     started = time.perf_counter()
 
+    vehicles_by_station = {
+        key: frame
+        for key, frame in vehicles[vehicles["available"].eq(1)].groupby("station_id", sort=False)
+    }
+    crews_by_station = {
+        key: frame
+        for key, frame in crews[crews["available"].eq(1)].groupby("station_id", sort=False)
+    }
+    empty_vehicles, empty_crews = vehicles.iloc[:0], crews.iloc[:0]
     for station, station_orders in orders.groupby("station_id", sort=True):
         expected = set(station_orders["order_id"])
         options: list[tuple[float, list[dict]]] = []
         station_routes = routes[routes["station_id"].eq(station)]
+        station_vehicles = vehicles_by_station.get(station, empty_vehicles)
+        station_crews = crews_by_station.get(station, empty_crews)
+        available_vehicles = set(station_vehicles["vehicle_id"]) - used_vehicles
+        available_crews = set(station_crews["crew_id"]) - used_crews
         for _, bundle in station_routes.groupby("strategy", sort=True):
-            local_vehicles = {
-                vehicle
-                for vehicle in vehicles.loc[
-                    vehicles["station_id"].eq(station) & vehicles["available"].eq(1),
-                    "vehicle_id",
-                ]
-                if vehicle not in used_vehicles
-            }
-            local_crews = {
-                crew
-                for crew in crews.loc[
-                    crews["station_id"].eq(station) & crews["available"].eq(1),
-                    "crew_id",
-                ]
-                if crew not in used_crews
-            }
+            local_vehicles = available_vehicles.copy()
+            local_crews = available_crews.copy()
             assigned: list[dict] = []
             feasible = True
             for _, route in bundle.sort_values(
@@ -135,11 +134,11 @@ def greedy_plan(
             ).iterrows():
                 candidate_vehicles = [
                     vehicle
-                    for vehicle in _compatible_vehicles(route, vehicles)
+                    for vehicle in _compatible_vehicles(route, station_vehicles)
                     if vehicle in local_vehicles
                 ]
                 candidate_crews = [
-                    crew for crew in _compatible_crews(route, crews) if crew in local_crews
+                    crew for crew in _compatible_crews(route, station_crews) if crew in local_crews
                 ]
                 if not candidate_vehicles or not candidate_crews:
                     feasible = False
@@ -172,11 +171,11 @@ def greedy_plan(
                 continue
             candidate_vehicles = [
                 vehicle
-                for vehicle in _compatible_vehicles(route, vehicles)
+                for vehicle in _compatible_vehicles(route, station_vehicles)
                 if vehicle not in used_vehicles
             ]
             candidate_crews = [
-                crew for crew in _compatible_crews(route, crews) if crew not in used_crews
+                crew for crew in _compatible_crews(route, station_crews) if crew not in used_crews
             ]
             if not candidate_vehicles or not candidate_crews:
                 continue
